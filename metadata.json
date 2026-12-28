@@ -1,0 +1,6 @@
+{
+  "name": "Vibeyy",
+  "description": "A modern, minimal vertical Song Reels platform for discovering, watching, sharing, and uploading short music reels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,469 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(u) {
+      return u is string
+        && u.size() >= 3
+        && u.size() <= 24
+        && u.matches('^[a-z0-9_.]+$');
+    }
+
+    function isOptionalUrl(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (val.size() == 0
+          || val.matches('^https://.*')
+          || val.matches('^/src/assets/images/.*'));
+    }
+
+    function isValidGenre(g) {
+      return g in ['Lo-Fi', 'Indie', 'Electronic', 'R&B', 'Acoustic', 'Ambient', 'Hip-Hop', 'Classical', 'Alternative'];
+    }
+
+    function isValidMediaType(t) {
+      return t in ['video', 'instagram', 'studio'];
+    }
+
+    function isValidAudioPreset(p) {
+      return p in ['synth', 'guitar', 'vinyl', 'vocals', 'piano', 'beats', 'none'];
+    }
+
+    // ---- Validation Blueprints (called on both create and update) ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'username', 'displayName', 'bio', 'avatarUrl',
+          'favoriteGenres', 'followersCount', 'followingCount',
+          'reelsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'bio', 'avatarUrl',
+          'favoriteGenres', 'followersCount', 'followingCount',
+          'reelsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && isValidUsername(data.username)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 50
+        && data.bio is string
+        && data.bio.size() <= 160
+        && isOptionalUrl(data.avatarUrl, 600)
+        && data.favoriteGenres is list
+        && data.favoriteGenres.size() <= 5
+        && (data.favoriteGenres.size() == 0 || data.favoriteGenres[0] is string)
+        && data.followersCount is int
+        && data.followersCount >= 0
+        && data.followingCount is int
+        && data.followingCount >= 0
+        && data.reelsCount is int
+        && data.reelsCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSecret(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data, username) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && isValidUsername(data.username)
+        && data.username == username
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReel(data, reelId) {
+      return data.keys().hasAll([
+          'id', 'authorId', 'authorUsername', 'authorDisplayName',
+          'authorAvatarUrl', 'title', 'artistName', 'caption',
+          'genre', 'durationSec', 'bpm', 'mediaType', 'videoUrl',
+          'instagramUrl', 'posterUrl', 'audioPreset', 'visibility',
+          'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorId', 'authorUsername', 'authorDisplayName',
+          'authorAvatarUrl', 'title', 'artistName', 'caption',
+          'genre', 'durationSec', 'bpm', 'mediaType', 'videoUrl',
+          'instagramUrl', 'posterUrl', 'audioPreset', 'visibility',
+          'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id.size() >= 1
+        && data.id.size() <= 128
+        && data.id == reelId
+        && data.authorId is string
+        && data.authorId.size() >= 1
+        && data.authorId.size() <= 128
+        && isValidUsername(data.authorUsername)
+        && data.authorDisplayName is string
+        && data.authorDisplayName.size() >= 1
+        && data.authorDisplayName.size() <= 50
+        && isOptionalUrl(data.authorAvatarUrl, 600)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.artistName is string
+        && data.artistName.size() >= 1
+        && data.artistName.size() <= 80
+        && data.caption is string
+        && data.caption.size() <= 300
+        && isValidGenre(data.genre)
+        && data.durationSec is number
+        && data.durationSec >= 1
+        && data.durationSec <= 600
+        && data.bpm is number
+        && data.bpm >= 40
+        && data.bpm <= 220
+        && isValidMediaType(data.mediaType)
+        && isOptionalUrl(data.videoUrl, 1000)
+        && isOptionalUrl(data.instagramUrl, 500)
+        && isOptionalUrl(data.posterUrl, 600)
+        && isValidAudioPreset(data.audioPreset)
+        && data.visibility == 'public'
+        && data.likesCount is int
+        && data.likesCount >= 0
+        && data.commentsCount is int
+        && data.commentsCount >= 0
+        && data.sharesCount is int
+        && data.sharesCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReelLike(data, reelId, userId) {
+      return data.keys().hasAll(['userId', 'reelId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'reelId', 'createdAt'])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.reelId is string
+        && data.reelId.size() >= 1
+        && data.reelId.size() <= 128
+        && data.reelId == reelId
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReelComment(data, reelId, commentId) {
+      return data.keys().hasAll([
+          'id', 'reelId', 'authorId', 'authorUsername',
+          'authorDisplayName', 'authorAvatarUrl', 'text', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reelId', 'authorId', 'authorUsername',
+          'authorDisplayName', 'authorAvatarUrl', 'text', 'createdAt'
+        ])
+        && data.id is string
+        && data.id.size() >= 1
+        && data.id.size() <= 128
+        && data.id == commentId
+        && data.reelId is string
+        && data.reelId.size() >= 1
+        && data.reelId.size() <= 128
+        && data.reelId == reelId
+        && data.authorId is string
+        && data.authorId.size() >= 1
+        && data.authorId.size() <= 128
+        && data.authorId == request.auth.uid
+        && isValidUsername(data.authorUsername)
+        && data.authorDisplayName is string
+        && data.authorDisplayName.size() >= 1
+        && data.authorDisplayName.size() <= 50
+        && isOptionalUrl(data.authorAvatarUrl, 600)
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFollow(data, followId) {
+      return data.keys().hasAll(['followerId', 'followingId', 'createdAt'])
+        && data.keys().hasOnly(['followerId', 'followingId', 'createdAt'])
+        && data.followerId is string
+        && data.followerId.size() >= 1
+        && data.followerId.size() <= 128
+        && data.followerId == request.auth.uid
+        && data.followingId is string
+        && data.followingId.size() >= 1
+        && data.followingId.size() <= 128
+        && data.followingId != data.followerId
+        && followId == (data.followerId + '_' + data.followingId)
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Users (Public creator profiles; NO PII) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && existing().username is string;
+      allow list: if existing().reelsCount >= 0 && existing().username is string;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().followersCount == 0
+        && incoming().followingCount == 0
+        && incoming().reelsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username));
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'avatarUrl', 'favoriteGenres', 'updatedAt']))
+          || (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username)))
+          || (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reelsCount', 'updatedAt'])
+            && (incoming().reelsCount == existing().reelsCount + 1 || incoming().reelsCount == existing().reelsCount - 1))
+          || (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt'])
+            && (incoming().followingCount == existing().followingCount + 1 || incoming().followingCount == existing().followingCount - 1))
+          || (!isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])
+            && (
+              (incoming().followersCount == existing().followersCount + 1
+                && !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId))
+                && existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId)))
+              || (incoming().followersCount == existing().followersCount - 1
+                && exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId))
+                && !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId)))
+            ))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---- UserSecrets (Owner-only PII storage) ----
+    match /userSecrets/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSecret(incoming(), userId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSecret(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // ---- Unique Username Registry ----
+    match /usernames/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidUsername(username)
+        && isValidUsernameClaim(incoming(), username)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerified()
+        && isValidUsername(username)
+        && existing().uid == request.auth.uid;
+    }
+
+    // ---- Song Reels ----
+    match /reels/{reelId} {
+      allow get: if isValidId(reelId)
+        && (existing().visibility == 'public' || (isSignedIn() && existing().authorId == request.auth.uid));
+      allow list: if existing().visibility == 'public'
+        || (isSignedIn() && existing().authorId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(reelId)
+        && isValidReel(incoming(), reelId)
+        && incoming().authorId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().commentsCount == 0
+        && incoming().sharesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerified()
+        && isValidId(reelId)
+        && isValidReel(incoming(), reelId)
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistName', 'caption', 'genre', 'bpm', 'updatedAt']))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (
+              (incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/reels/$(reelId)/likes/$(request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/reels/$(reelId)/likes/$(request.auth.uid)))
+              || (incoming().likesCount == existing().likesCount - 1
+                && exists(/databases/$(database)/documents/reels/$(reelId)/likes/$(request.auth.uid))
+                && !existsAfter(/databases/$(database)/documents/reels/$(reelId)/likes/$(request.auth.uid)))
+            ))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
+            && (incoming().commentsCount == existing().commentsCount + 1
+              || incoming().commentsCount == existing().commentsCount - 1))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAt'])
+            && incoming().sharesCount == existing().sharesCount + 1)
+        );
+
+      allow delete: if isVerified()
+        && isValidId(reelId)
+        && existing().authorId == request.auth.uid;
+
+      // ---- Reel Likes ----
+      match /likes/{userId} {
+        allow get: if isValidId(reelId) && isValidId(userId) && isSignedIn()
+          && (isOwner(userId) || existing().reelId == reelId);
+        allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(reelId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidReelLike(incoming(), reelId, userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && getAfter(/databases/$(database)/documents/reels/$(reelId)).data.likesCount
+             == get(/databases/$(database)/documents/reels/$(reelId)).data.likesCount + 1;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(reelId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && getAfter(/databases/$(database)/documents/reels/$(reelId)).data.likesCount
+             == get(/databases/$(database)/documents/reels/$(reelId)).data.likesCount - 1;
+      }
+
+      // ---- Reel Comments ----
+      match /comments/{commentId} {
+        allow get: if isValidId(reelId) && isValidId(commentId) && existing().reelId == reelId;
+        allow list: if existing().reelId == reelId;
+
+        allow create: if isVerified()
+          && isValidId(reelId)
+          && isValidId(commentId)
+          && isValidReelComment(incoming(), reelId, commentId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && getAfter(/databases/$(database)/documents/reels/$(reelId)).data.commentsCount
+             == get(/databases/$(database)/documents/reels/$(reelId)).data.commentsCount + 1;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(reelId)
+          && isValidId(commentId)
+          && (existing().authorId == request.auth.uid
+            || get(/databases/$(database)/documents/reels/$(reelId)).data.authorId == request.auth.uid)
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && getAfter(/databases/$(database)/documents/reels/$(reelId)).data.commentsCount
+             == get(/databases/$(database)/documents/reels/$(reelId)).data.commentsCount - 1;
+      }
+    }
+
+    // ---- Follow Graph ----
+    match /follows/{followId} {
+      allow get: if isValidId(followId) && isSignedIn()
+        && (existing().followerId == request.auth.uid || existing().followingId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().followerId == request.auth.uid || existing().followingId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(followId)
+        && isValidFollow(incoming(), followId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().followerId))
+        && exists(/databases/$(database)/documents/users/$(incoming().followingId))
+        && getAfter(/databases/$(database)/documents/users/$(incoming().followingId)).data.followersCount
+           == get(/databases/$(database)/documents/users/$(incoming().followingId)).data.followersCount + 1;
+
+      allow update: if false;
+
+      allow delete: if isVerified()
+        && isValidId(followId)
+        && existing().followerId == request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(existing().followingId))
+        && getAfter(/databases/$(database)/documents/users/$(existing().followingId)).data.followersCount
+           == get(/databases/$(database)/documents/users/$(existing().followingId)).data.followersCount - 1;
+    }
+
+    // ---- Startup Connection Test Doc (read-only ping) ----
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}

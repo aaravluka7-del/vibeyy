@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-obsidian: #0A0A0C;
+  --color-surface: #131317;
+  --color-elevated: #1B1B20;
+  --color-hairline: rgba(255, 255, 255, 0.08);
+  --color-ink: #F4F3F0;
+  --color-muted: #9B9892;
+  --color-amber-accent: #E6A960;
+  --color-amber-hover: #F0B974;
+  --color-rose-like: #E05A5A;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0A0A0C;
+    color: #F4F3F0;
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Smooth hidden scrollbars for full-screen vertical reels */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtle cinematic motion for studio audio reels (compositor-only) */
+@keyframes kenBurnsSlow {
+  0% {
+    transform: scale(1.0) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.07) translate3d(-1%, -1.5%, 0);
+  }
+  100% {
+    transform: scale(1.0) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes likePop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@keyframes eqPulse {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-ken-burns {
+  animation: kenBurnsSlow 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-vinyl-spin {
+  animation: vinylSpin 9s linear infinite;
+  will-change: transform;
+}
+
+.animate-like-pop {
+  animation: likePop 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-eq-bar {
+  transform-origin: bottom;
+  animation: eqPulse 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ken-burns,
+  .animate-vinyl-spin,
+  .animate-eq-bar {
+    animation: none !important;
+  }
+}
+
+/* Safe area padding utility for mobile standalone PWAs */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Refined ambient room backdrop without distracting gradients */
+.vibeyy-ambient-bg {
+  background:
+    radial-gradient(ellipse 65% 45% at 50% -10%, rgba(230, 169, 96, 0.06), transparent 60%),
+    radial-gradient(ellipse 50% 40% at 85% 95%, rgba(180, 140, 100, 0.04), transparent 55%),
+    #0A0A0C;
+}
