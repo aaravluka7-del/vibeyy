@@ -1,34 +1,35 @@
 import React, { useState } from 'react';
 import { Loader2, X } from 'lucide-react';
+import { getAuthErrorMessage } from '../lib/firebase';
 
 interface Props {
   open: boolean;
   reason?: string;
   onClose: () => void;
-  onSignIn: () => Promise<void>;
+  onSignIn: () => Promise<boolean>;
 }
 
 export const AuthSheet: React.FC<Props> = ({ open, reason, onClose, onSignIn }) => {
   const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState('');
 
   if (!open) return null;
 
   const handleClick = async () => {
+    if (loading || redirecting) return;
     setError('');
     setLoading(true);
     try {
-      await onSignIn();
-      onClose();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in right now.';
-      if (msg.includes('popup-closed-by-user')) {
-        setError('Sign-in window closed before completing.');
-      } else if (msg.includes('popup-blocked')) {
-        setError('Please allow pop-ups in your browser to continue with Google.');
+      const completedInline = await onSignIn();
+      if (completedInline) {
+        onClose();
       } else {
-        setError('Could not complete Google Sign-In. Please try again.');
+        setRedirecting(true);
       }
+    } catch (err) {
+      setError(getAuthErrorMessage(err));
+      setRedirecting(false);
     } finally {
       setLoading(false);
     }
@@ -63,10 +64,10 @@ export const AuthSheet: React.FC<Props> = ({ open, reason, onClose, onSignIn }) 
 
         <button
           onClick={() => void handleClick()}
-          disabled={loading}
+          disabled={loading || redirecting}
           className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-[#F4F3F0] text-[#0A0A0C] text-sm font-medium hover:bg-white active:scale-[0.99] transition disabled:opacity-60"
         >
-          {loading ? (
+          {loading || redirecting ? (
             <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
             <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -88,7 +89,11 @@ export const AuthSheet: React.FC<Props> = ({ open, reason, onClose, onSignIn }) 
               />
             </svg>
           )}
-          {loading ? 'Signing in...' : 'Continue with Google'}
+          {redirecting
+            ? 'Redirecting to Google...'
+            : loading
+              ? 'Signing in...'
+              : 'Continue with Google'}
         </button>
 
         {error && (

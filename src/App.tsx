@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -29,15 +28,23 @@ import {
   deleteReelComment,
   fetchFeaturedCreators,
   fetchFollowingIds,
-  fetchPublicReels,
   fetchReelComments,
   fetchUserProfile,
   hasUserLikedReel,
   incrementReelShareCount,
+  subscribePublicReels,
   toggleFollowCreator,
   toggleReelLike,
 } from './lib/db';
-import { auth, googleProvider, testConnection } from './lib/firebase';
+import {
+  auth,
+  getAuthErrorMessage,
+  isTransientFirestoreError,
+  resolveGoogleRedirect,
+  signInWithGoogle,
+  testConnection,
+} from './lib/firebase';
+import { consumeSharedTarget } from './lib/shareTarget';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { AuthSheet } from './components/AuthSheet';
 import { CommentsDrawer } from './components/CommentsDrawer';
@@ -212,7 +219,7 @@ function VibeyyApp() {
     }
   }, [localCommentsMap]);
 
-  // Startup connection ping + parse Android Web Share Target parameters
+  // Startup connection ping + consume Android Web Share Target (POST IndexedDB queue or GET params)
   useEffect(() => {
     void testConnection();
     const params = new URLSearchParams(window.location.search);
@@ -220,76 +227,125 @@ function VibeyyApp() {
     const rawUrl = params.get('url') || '';
     const rawText = params.get('text') || '';
     const rawTitle = params.get('title') || '';
-    if (isShared || rawUrl || rawText) {
-      const extracted = extractInstagramUrl(rawUrl) || extractInstagramUrl(rawText) || '';
-      if (isShared || extracted) {
-        setSharedPayload({
-          title: rawTitle,
-          text: rawText,
-          url: rawUrl,
-          instagramUrl: extracted,
-        });
-        setView('upload');
-        window.history.replaceState({}, document.title, window.location.pathname);
+
+    const handleShareStartup = async () => {
+      if (isShared) {
+        const queued = await consumeSharedTarget();
+        if (queued) {
+          setSharedPayload(queued);
+          setView('upload');
+          window.history.replaceState({}, document.title, window.location.pathname);
+          return;
+        }
       }
-    }
+      if (isShared || rawUrl || rawText) {
+        const extracted = extractInstagramUrl(rawUrl) || extractInstagramUrl(rawText) || '';
+        if (isShared || extracted) {
+          setSharedPayload({
+            kind: 'link',
+            title: rawTitle,
+            text: rawText,
+            url: rawUrl,
+            instagramUrl: extracted,
+            videoFile: null,
+          });
+          setView('upload');
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      }
+    };
+
+    void handleShareStartup();
   }, []);
 
-  // Load public reels & creators once on startup
+  // Subscribe live to public reels & load featured creators so uploads appear across users immediately
   useEffect(() => {
     let active = true;
-    const loadInitial = async () => {
-      try {
-        const [reelsRes, creatorsRes] = await Promise.all([
-          fetchPublicReels(40),
-          fetchFeaturedCreators(16),
-        ]);
+    const unsubReels = subscribePublicReels(
+      40,
+      (reelsRes) => {
         if (!active) return;
         setDbReels(reelsRes);
-        setDbCreators(creatorsRes);
-      } catch (err) {
-        console.warn('Initial feed load warning:', err);
-      } finally {
+        setLoadingFeed(false);
+      },
+      (err) => {
+        console.warn('Public reels subscription warning:', err);
         if (active) setLoadingFeed(false);
       }
-    };
-    void loadInitial();
+    );
+
+    void fetchFeaturedCreators(16)
+      .then((creatorsRes) => {
+        if (active) setDbCreators(creatorsRes);
+      })
+      .catch((err) => {
+        console.warn('Creator directory load warning:', err);
+      });
+
     return () => {
       active = false;
+      unsubReels();
     };
   }, []);
 
-  // Subscribe to Firebase Auth state
+  // Resolve any pending Google OAuth redirect & subscribe to persistent Firebase Auth state
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let active = true;
+    void resolveGoogleRedirect().catch((err) => {
+      if (!active) return;
+      showToast(getAuthErrorMessage(err));
+      setAuthSheet({ open: true, reason: getAuthErrorMessage(err) });
+    });
+
+    const hydrateUser = async (user: FirebaseUser, attempt = 0) => {
+      try {
+        const [prof, following] = await Promise.all([
+          fetchUserProfile(user.uid),
+          fetchFollowingIds(user.uid),
+        ]);
+        if (!active) return;
+        if (prof) {
+          setProfile(prof);
+          setNeedsUsername(false);
+        } else {
+          // Confirmed first-time account with no profile document yet
+          setProfile(null);
+          setNeedsUsername(true);
+        }
+        setDbFollowingIds(new Set(following));
+      } catch (err) {
+        if (!active) return;
+        if (isTransientFirestoreError(err) && attempt < 2) {
+          window.setTimeout(() => {
+            if (active) void hydrateUser(user, attempt + 1);
+          }, 1500);
+          return;
+        }
+        console.warn('Error hydrating profile:', err);
+        showToast('Signed in, but could not load your profile. Check your connection.');
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
       if (user) {
-        try {
-          const [prof, following] = await Promise.all([
-            fetchUserProfile(user.uid),
-            fetchFollowingIds(user.uid),
-          ]);
-          if (prof) {
-            setProfile(prof);
-            setNeedsUsername(false);
-          } else {
-            setProfile(null);
-            setNeedsUsername(true);
-          }
-          setDbFollowingIds(new Set(following));
-        } catch (err) {
-          console.warn('Error hydrating profile:', err);
-        }
+        void hydrateUser(user);
       } else {
         setProfile(null);
         setNeedsUsername(false);
         setDbFollowingIds(new Set());
         setDbLikedIds(new Set());
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
-    return unsubscribe;
-  }, []);
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [showToast]);
 
   // Check if current signed-in user liked the active Firestore reel
   useEffect(() => {
@@ -420,8 +476,9 @@ function VibeyyApp() {
     };
   }, [view, viewingCreatorId, profile, curatedFollowingIds]);
 
-  const handleGoogleSignIn = async () => {
-    await signInWithPopup(auth, googleProvider);
+  const handleGoogleSignIn = async (): Promise<boolean> => {
+    const cred = await signInWithGoogle();
+    return Boolean(cred);
   };
 
   const handleSignOut = async () => {
@@ -633,7 +690,7 @@ function VibeyyApp() {
   };
 
   const handlePublishedReel = (reel: Reel) => {
-    setDbReels((prev) => [reel, ...prev]);
+    setDbReels((prev) => (prev.some((r) => r.id === reel.id) ? prev : [reel, ...prev]));
     setProfile((p) => (p ? { ...p, reelsCount: p.reelsCount + 1 } : p));
     setFeedScope('for-you');
     setActiveIndex(0);
@@ -648,7 +705,10 @@ function VibeyyApp() {
   const handleDeleteReel = async (reel: Reel) => {
     if (!profile || reel.authorId !== profile.uid) return;
     try {
-      await deleteReel(reel.id, profile.uid);
+      await deleteReel(reel.id, profile.uid, {
+        videoUrl: reel.videoUrl,
+        posterUrl: reel.posterUrl,
+      });
       setDbReels((prev) => prev.filter((r) => r.id !== reel.id));
       setProfile((p) => (p ? { ...p, reelsCount: Math.max(0, p.reelsCount - 1) } : p));
       showToast('Reel deleted');

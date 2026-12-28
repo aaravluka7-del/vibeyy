@@ -104,10 +104,14 @@ export interface ReelComment {
 }
 
 export interface SharedPayload {
+  kind: 'video' | 'link' | 'rejected';
   title: string;
   text: string;
   url: string;
   instagramUrl: string;
+  videoFile?: File | null;
+  rejectedReason?: string;
+  timestamp?: number;
 }
 
 export interface StudioCoverOption {

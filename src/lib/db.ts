@@ -5,6 +5,7 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -12,8 +13,15 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import {
+  deleteObject,
+  getDownloadURL,
+  ref,
+  uploadBytes,
+  uploadBytesResumable,
+} from 'firebase/storage';
 import {
   CURATED_CREATORS,
   normalizeUsernameInput,
@@ -314,18 +322,135 @@ export async function fetchPublicReels(maxCount = 40): Promise<Reel[]> {
   }
 }
 
+export function subscribePublicReels(
+  maxCount: number,
+  onUpdate: (reels: Reel[]) => void,
+  onError?: (error: unknown) => void
+): Unsubscribe {
+  const path = 'reels';
+  let activeUnsub: Unsubscribe | null = null;
+  let usingFallback = false;
+
+  const startOrdered = () => {
+    const q = query(
+      collection(db, path),
+      where('visibility', '==', 'public'),
+      orderBy('createdAt', 'desc'),
+      limit(maxCount)
+    );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        onUpdate(snap.docs.map((d) => mapReelDoc(d.data())));
+      },
+      (error) => {
+        if (!usingFallback && !isTransientFirestoreError(error)) {
+          usingFallback = true;
+          startFallback();
+          return;
+        }
+        if (onError) onError(error);
+      }
+    );
+  };
+
+  const startFallback = () => {
+    const qSimple = query(
+      collection(db, path),
+      where('visibility', '==', 'public'),
+      limit(maxCount)
+    );
+    activeUnsub = onSnapshot(
+      qSimple,
+      (snap) => {
+        const sorted = snap.docs
+          .map((d) => mapReelDoc(d.data()))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        onUpdate(sorted);
+      },
+      (error) => {
+        if (onError) onError(error);
+      }
+    );
+  };
+
+  startOrdered();
+  return () => {
+    if (activeUnsub) activeUnsub();
+  };
+}
+
+export function getStorageErrorMessage(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+
+  switch (code) {
+    case 'storage/unauthorized':
+    case 'storage/unauthenticated':
+      return 'Upload permission denied. Sign in again and confirm Firebase Storage rules from storage.rules are deployed.';
+    case 'storage/bucket-not-found':
+    case 'storage/project-not-found':
+      return 'Firebase Storage bucket is not initialized yet. Enable Storage in Firebase Console.';
+    case 'storage/quota-exceeded':
+      return 'Cloud storage quota exceeded. Please try again later or free up space in Firebase Storage.';
+    case 'storage/canceled':
+      return 'Video upload was canceled.';
+    case 'storage/retry-limit-exceeded':
+      return 'Upload timed out due to a weak connection. Please retry.';
+    case 'storage/invalid-checksum':
+      return 'Video transfer was corrupted. Please retry the upload.';
+    default: {
+      const raw = error instanceof Error ? error.message : '';
+      if (raw.toLowerCase().includes('storage') && raw.toLowerCase().includes('not')) {
+        return raw;
+      }
+      return 'Could not upload video to cloud storage. Check your connection and Firebase Storage setup.';
+    }
+  }
+}
+
+export function generateReelId(): string {
+  return `reel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export async function uploadVideoToStorage(
   file: File,
   uid: string,
+  reelId: string,
   onProgress?: (pct: number) => void
 ): Promise<string> {
-  const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
-  const storagePath = `reels/${uid}/${Date.now()}_${cleanName}`;
+  const rawExt = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const safeExt = ['mp4', 'webm', 'mov', 'm4v', '3gp', 'ogv'].includes(rawExt) ? rawExt : 'mp4';
+  const storagePath = `reels/${uid}/${reelId}.${safeExt}`;
   const storageRef = ref(storage, storagePath);
+
+  const extToMime: Record<string, string> = {
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    m4v: 'video/x-m4v',
+    '3gp': 'video/3gpp',
+    ogv: 'video/ogg',
+  };
+  const allowedMimes = new Set(Object.values(extToMime));
+  const rawMime = (file.type || '').toLowerCase();
+  const contentType = allowedMimes.has(rawMime)
+    ? rawMime
+    : rawMime === 'video/m4v'
+      ? 'video/x-m4v'
+      : rawMime === 'video/3gp'
+        ? 'video/3gpp'
+        : extToMime[safeExt] || 'video/mp4';
 
   return new Promise((resolve, reject) => {
     const task = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || 'video/mp4',
+      contentType,
+      customMetadata: {
+        ownerId: uid,
+        reelId,
+      },
     });
     task.on(
       'state_changed',
@@ -335,23 +460,45 @@ export async function uploadVideoToStorage(
         }
       },
       (err) => {
-        reject(err);
+        reject(new Error(getStorageErrorMessage(err)));
       },
       async () => {
         try {
           const url = await getDownloadURL(task.snapshot.ref);
           resolve(url);
         } catch (err) {
-          reject(err);
+          reject(new Error(getStorageErrorMessage(err)));
         }
       }
     );
   });
 }
 
+export async function uploadThumbnailToStorage(
+  blob: Blob,
+  uid: string,
+  reelId: string
+): Promise<string> {
+  const storagePath = `thumbnails/${uid}/${reelId}.jpg`;
+  const storageRef = ref(storage, storagePath);
+  try {
+    const snap = await uploadBytes(storageRef, blob, {
+      contentType: 'image/jpeg',
+      customMetadata: {
+        ownerId: uid,
+        reelId,
+      },
+    });
+    return await getDownloadURL(snap.ref);
+  } catch (err) {
+    throw new Error(getStorageErrorMessage(err));
+  }
+}
+
 export async function createReel(
   author: UserProfile,
   input: {
+    reelId?: string;
     title: string;
     artistName: string;
     caption: string;
@@ -365,7 +512,9 @@ export async function createReel(
     audioPreset: AudioPreset;
   }
 ): Promise<Reel> {
-  const reelId = `reel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const reelId = input.reelId && VALIDATION.idRegex.test(input.reelId)
+    ? input.reelId
+    : generateReelId();
   const title = input.title.trim().slice(0, VALIDATION.titleMax);
   const artistName = input.artistName.trim().slice(0, VALIDATION.artistNameMax) || author.displayName;
   const caption = input.caption.trim().slice(0, VALIDATION.captionMax);
@@ -448,7 +597,11 @@ export async function createReel(
   };
 }
 
-export async function deleteReel(reelId: string, authorId: string): Promise<void> {
+export async function deleteReel(
+  reelId: string,
+  authorId: string,
+  media?: { videoUrl?: string; posterUrl?: string }
+): Promise<void> {
   const batch = writeBatch(db);
   batch.delete(doc(db, 'reels', reelId));
   batch.update(doc(db, 'users', authorId), {
@@ -460,6 +613,16 @@ export async function deleteReel(reelId: string, authorId: string): Promise<void
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `reels/${reelId}`);
   }
+
+  // Best-effort cleanup of uploaded Firebase Storage media owned by this user
+  const urlsToClean = [media?.videoUrl, media?.posterUrl].filter(
+    (u): u is string =>
+      typeof u === 'string' &&
+      u.startsWith('https://firebasestorage.googleapis.com/')
+  );
+  await Promise.allSettled(
+    urlsToClean.map((url) => deleteObject(ref(storage, url)).catch(() => undefined))
+  );
 }
 
 export async function hasUserLikedReel(reelId: string, userId: string): Promise<boolean> {
